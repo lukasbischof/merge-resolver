@@ -1,5 +1,8 @@
 //! Reading the input files: lines, line endings, final newline.
 
+use std::io;
+use std::path::Path;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct FileText {
     pub lines: Vec<String>,
@@ -34,6 +37,19 @@ pub fn parse(text: &str) -> FileText {
         crlf,
         final_newline: Some(final_newline),
     }
+}
+
+/// Reads an input file. A missing file (BASE when both sides added the
+/// file, one side of a diff) is empty if it `may_be_missing`.
+pub fn read(path: &Path, may_be_missing: bool) -> Result<FileText, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if may_be_missing && e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not valid UTF-8", path.display()))?;
+    Ok(parse(&text))
 }
 
 /// Three-way merge of the "ends with a newline" property.

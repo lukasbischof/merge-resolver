@@ -116,6 +116,8 @@ pub struct Doc {
     pub chunks: Vec<Chunk>,
     /// Whether the result differs from what was last written.
     pub modified: bool,
+    /// Goes up with every change to the result, undo and redo included.
+    pub rev: u64,
     undo: Vec<Group>,
     redo: Vec<Group>,
     open: Option<Group>,
@@ -143,28 +145,33 @@ fn adjust(r: &mut Range<usize>, s: usize, e: usize, n: usize) {
     *r = a..b.max(a);
 }
 
+/// The chunks of a three-way comparison, all of them still pending.
+fn chunks_of(base: &[String], left: &[String], right: &[String]) -> Vec<Chunk> {
+    diff3(base, left, right)
+        .into_iter()
+        .map(|h| Chunk {
+            kind: h.kind,
+            out: h.base.clone(),
+            base: h.base,
+            left: h.left,
+            right: h.right,
+            ls: if h.kind == Kind::Right {
+                State::Na
+            } else {
+                State::Pending
+            },
+            rs: if h.kind == Kind::Left {
+                State::Na
+            } else {
+                State::Pending
+            },
+        })
+        .collect()
+}
+
 impl Doc {
     pub fn new(base: Vec<String>, left: Vec<String>, right: Vec<String>, auto_apply: bool) -> Doc {
-        let chunks = diff3(&base, &left, &right)
-            .into_iter()
-            .map(|h| Chunk {
-                kind: h.kind,
-                out: h.base.clone(),
-                base: h.base,
-                left: h.left,
-                right: h.right,
-                ls: if h.kind == Kind::Right {
-                    State::Na
-                } else {
-                    State::Pending
-                },
-                rs: if h.kind == Kind::Left {
-                    State::Na
-                } else {
-                    State::Pending
-                },
-            })
-            .collect();
+        let chunks = chunks_of(&base, &left, &right);
         let mut doc = Doc {
             lines: base.clone(),
             base,
@@ -172,6 +179,7 @@ impl Doc {
             right,
             chunks,
             modified: true,
+            rev: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             open: None,
@@ -254,6 +262,7 @@ impl Doc {
     /// through here so that conflicts keep tracking their lines.
     pub fn splice(&mut self, start: usize, end: usize, new: Vec<String>) {
         self.begin(Pos::default());
+        self.rev += 1;
         let removed: Vec<String> = self.lines.splice(start..end, new.iter().cloned()).collect();
         for c in &mut self.chunks {
             adjust(&mut c.out, start, end, new.len());
@@ -284,6 +293,7 @@ impl Doc {
                 .splice(s.at..s.at + s.inserted.len(), s.removed.iter().cloned());
         }
         self.chunks = g.chunks_before.clone();
+        self.rev += 1;
         let cursor = g.cursor_before;
         self.redo.push(g);
         self.modified = true;
@@ -298,10 +308,25 @@ impl Doc {
                 .splice(s.at..s.at + s.removed.len(), s.inserted.iter().cloned());
         }
         self.chunks = g.chunks_after.clone();
+        self.rev += 1;
         let cursor = g.cursor_after;
         self.undo.push(g);
         self.modified = true;
         Some(cursor)
+    }
+
+    /// Whether an undo step is open, as during typing.
+    pub fn in_change(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Compares `left` with the result as it is now: the result becomes
+    /// the base, and every difference a fresh chunk. For a diff, where the
+    /// differences follow the edits.
+    pub fn rediff(&mut self) {
+        self.base = self.lines.clone();
+        self.right = self.lines.clone();
+        self.chunks = chunks_of(&self.base, &self.left, &self.right);
     }
 
     // ----- resolving -----------------------------------------------

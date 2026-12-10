@@ -26,9 +26,9 @@ pub struct Hunk {
 }
 
 /// A changed region of one side: (base range, side range).
-type Change = (Range<usize>, Range<usize>);
+pub type Change = (Range<usize>, Range<usize>);
 
-fn changes<T: Hash + Eq>(base: &[T], side: &[T]) -> Vec<Change> {
+pub fn changes<T: Hash + Eq>(base: &[T], side: &[T]) -> Vec<Change> {
     let mut out: Vec<Change> = Vec::new();
     for op in capture_diff_slices(Algorithm::Patience, base, side) {
         let (tag, b, s) = op.as_tag_tuple();

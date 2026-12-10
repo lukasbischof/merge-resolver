@@ -764,3 +764,281 @@ fn xx_with_nothing_left_to_ignore_explains_itself() {
     assert!(is_error(&a));
     assert_eq!(a.doc.unresolved(), (1, 0));
 }
+
+// ----- comparing two files --------------------------------------------
+
+/// Old file `a b c d`, new file `a B c d e`: a change and an addition.
+fn diff(editable: bool) -> App {
+    App::new_diff(
+        lines(&["a", "b", "c", "d"]),
+        lines(&["a", "B", "c", "d", "e"]),
+        "file.txt",
+        "file.txt".into(),
+        editable,
+    )
+}
+
+#[test]
+fn a_diff_starts_on_the_first_difference_in_the_new_file() {
+    let a = diff(true);
+    assert_eq!((a.pane, a.cur.line), (OUT, 1));
+    assert_eq!(a.progress(), "2 differences");
+    assert!(!a.doc.modified);
+}
+
+#[test]
+fn l_in_a_diff_puts_the_old_lines_into_the_new_file() {
+    let mut a = diff(true);
+    feed(&mut a, "L");
+    assert_eq!(out(&a), "a b c d e");
+    feed(&mut a, "nL");
+    assert_eq!(out(&a), "a b c d");
+    assert_eq!(a.progress(), "No differences left");
+    feed(&mut a, "u");
+    assert_eq!(out(&a), "a b c d e");
+}
+
+#[test]
+fn only_l_resolves_anything_in_a_diff() {
+    for keys in ["R", "XL", "XX"] {
+        let mut a = diff(true);
+        feed(&mut a, keys);
+        assert!(is_error(&a), "{keys}");
+        assert_eq!(out(&a), "a B c d e");
+    }
+}
+
+#[test]
+fn a_diff_has_no_third_pane_to_move_to() {
+    let mut a = diff(true);
+    feed(&mut a, "<c-l>");
+    assert_eq!(a.pane, OUT);
+    feed(&mut a, "<c-w>w");
+    assert_eq!(a.pane, 0);
+    feed(&mut a, "<c-w>w");
+    assert_eq!(a.pane, OUT);
+}
+
+#[test]
+fn q_closes_an_unchanged_diff_successfully() {
+    let mut a = diff(true);
+    feed(&mut a, "q");
+    assert_eq!(a.quit, Some(0));
+}
+
+#[test]
+fn a_changed_diff_is_only_closed_after_writing_or_with_a_bang() {
+    let mut a = diff(true);
+    feed(&mut a, "x");
+    feed(&mut a, ":q<cr>");
+    assert!(is_error(&a));
+    assert_eq!(a.quit, None);
+    feed(&mut a, ":q!<cr>");
+    assert_eq!(a.quit, Some(0));
+}
+
+#[test]
+fn a_diff_of_a_file_outside_the_working_tree_cannot_be_changed() {
+    let mut a = diff(false);
+    for keys in ["x", "L", "<space>L", ":w<cr>"] {
+        feed(&mut a, keys);
+        assert!(is_error(&a), "{keys}");
+    }
+    assert_eq!(out(&a), "a B c d e");
+    feed(&mut a, ":wq<cr>");
+    assert_eq!(a.quit, Some(0));
+}
+
+fn diff_of(old: &[&str], new: &[&str]) -> App {
+    App::new_diff(lines(old), lines(new), "file.txt", "file.txt".into(), true)
+}
+
+#[test]
+fn a_difference_typed_back_to_the_old_text_disappears() {
+    let mut a = diff(true);
+    feed(&mut a, "rb");
+    assert_eq!(out(&a), "a b c d e");
+    assert_eq!(a.progress(), "1 difference");
+    feed(&mut a, "u");
+    assert_eq!(a.progress(), "2 differences");
+}
+
+#[test]
+fn an_edit_outside_the_differences_becomes_one() {
+    let old = ["a", "b", "c", "d", "e", "f", "g"];
+    let mut a = diff_of(&old, &["a", "B", "c", "d", "e", "f", "g"]);
+    assert_eq!(a.progress(), "1 difference");
+    feed(&mut a, "6GrF");
+    assert_eq!(a.progress(), "2 differences");
+    feed(&mut a, "n");
+    assert_eq!(a.cur.line, 1);
+    feed(&mut a, "n");
+    assert_eq!(a.cur.line, 5);
+    feed(&mut a, "L");
+    assert_eq!(a.progress(), "1 difference");
+}
+
+#[test]
+fn the_differences_are_taken_once_typing_ends() {
+    let mut a = diff(true);
+    feed(&mut a, "cwb");
+    assert_eq!(a.progress(), "2 differences");
+    feed(&mut a, "<esc>");
+    assert_eq!(a.progress(), "1 difference");
+}
+
+#[test]
+fn l_on_a_selection_takes_only_the_selected_old_lines() {
+    let old = ["a", "b1", "b2", "c"];
+    let new = ["a", "X1", "X2", "c"];
+    let mut a = diff_of(&old, &new);
+    feed(&mut a, "jVL");
+    assert_eq!(out(&a), "a X1 b2 c");
+    assert_eq!(a.mode, Mode::Normal);
+    // From the old pane, by the rows on screen.
+    let mut a = diff_of(&old, &new);
+    feed(&mut a, "<c-h>VL");
+    assert_eq!(out(&a), "a b1 X2 c");
+}
+
+#[test]
+fn l_on_selected_added_lines_removes_just_those() {
+    let mut a = diff_of(&["a", "c"], &["a", "b1", "b2", "b3", "c"]);
+    // The diff opens on the first added line.
+    feed(&mut a, "VjL");
+    assert_eq!(out(&a), "a b3 c");
+    // A deletion with no new lines is taken whole once selected.
+    let mut a = diff_of(&["a", "x", "y", "c"], &["a", "c"]);
+    feed(&mut a, "VL");
+    assert_eq!(out(&a), "a x y c");
+}
+
+#[test]
+fn l_on_a_selection_spanning_two_differences_takes_both() {
+    let old = ["a", "b", "c", "d", "e"];
+    let mut a = diff_of(&old, &["a", "B", "c", "D", "e"]);
+    feed(&mut a, "ggVGL");
+    assert_eq!(out(&a), "a b c d e");
+    assert_eq!(a.progress(), "No differences left");
+    feed(&mut a, "u");
+    assert_eq!(out(&a), "a B c D e");
+}
+
+#[test]
+fn editing_in_the_old_pane_edits_the_new_file() {
+    let mut a = diff(true);
+    feed(&mut a, "<c-h>");
+    assert_eq!(a.pane, LEFT);
+    feed(&mut a, "x");
+    assert_eq!(a.pane, OUT);
+    assert_eq!(out(&a), "a  c d e");
+    assert_eq!(a.doc.left, ["a", "b", "c", "d"]);
+    // Yanking stays where it is.
+    feed(&mut a, "<c-h>yy");
+    assert_eq!(a.pane, LEFT);
+}
+
+#[test]
+fn autosave_writes_a_changed_diff_on_q() {
+    let path = std::env::temp_dir().join(format!(
+        "merge-resolver-autosave-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut a = App::new_diff(
+        lines(&["a", "b"]),
+        lines(&["a", "B"]),
+        "file.txt",
+        path.clone(),
+        true,
+    );
+    a.autosave = true;
+    feed(&mut a, "Lq");
+    assert_eq!(a.quit, Some(0));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\n");
+    let _ = std::fs::remove_file(path);
+}
+
+// ----- the agent ------------------------------------------------------
+
+/// A diff whose agent answers with `answer` after reading the prompt.
+fn with_agent(old: &[&str], new: &[&str], answer: &str) -> App {
+    let mut a = diff_of(old, new);
+    let cmd = format!("cat > /dev/null; printf '%s' '{answer}'");
+    a.agent = crate::agent::Agent::new(&cmd, None);
+    a
+}
+
+fn wait_for_agent(a: &mut App) {
+    for _ in 0..500 {
+        if a.poll_agent() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the agent did not answer");
+}
+
+#[test]
+fn the_agent_rewrites_the_difference_under_the_cursor() {
+    let mut a = with_agent(&["a", "b", "c"], &["a", "B1", "B2", "c"], "```\nX\n```");
+    feed(&mut a, "<space>c");
+    assert_eq!(a.mode, Mode::Ask);
+    assert!(a.ask_prompt().ends_with("lines 2-3> "), "{}", a.ask_prompt());
+    feed(&mut a, "make it better<cr>");
+    assert!(a.job.is_some());
+    wait_for_agent(&mut a);
+    assert_eq!(out(&a), "a X c");
+    assert!(a.job.is_none());
+    assert!(a.message.as_ref().unwrap().0.contains("rewrote lines 2-2"));
+    feed(&mut a, "u");
+    assert_eq!(out(&a), "a B1 B2 c");
+}
+
+#[test]
+fn the_agent_rewrites_the_selected_lines() {
+    let mut a = with_agent(&["a", "b", "c"], &["a", "B1", "B2", "c"], "Y");
+    // The diff opens on B1; two lines down is the unchanged c.
+    feed(&mut a, "jjV<space>c");
+    assert_eq!(a.ask_prompt(), "cat, line 4> ");
+    feed(&mut a, "go<cr>");
+    wait_for_agent(&mut a);
+    assert_eq!(out(&a), "a B1 B2 Y");
+}
+
+#[test]
+fn a_selection_in_the_old_pane_is_refused() {
+    let mut a = with_agent(&["a", "b"], &["a", "B"], "Y");
+    feed(&mut a, "<c-h>V<space>c");
+    assert!(is_error(&a));
+    assert_eq!(a.mode, Mode::Normal);
+}
+
+#[test]
+fn an_answer_to_a_file_changed_meanwhile_is_dropped() {
+    let mut a = with_agent(&["a", "b"], &["a", "B"], "X");
+    feed(&mut a, "<space>cgo<cr>x");
+    wait_for_agent(&mut a);
+    assert!(is_error(&a));
+    assert_eq!(out(&a), "a ");
+}
+
+#[test]
+fn esc_stops_the_agent() {
+    let mut a = diff_of(&["a", "b"], &["a", "B"]);
+    a.agent = crate::agent::Agent::new("sleep 5", None);
+    feed(&mut a, "<space>cgo<cr>");
+    assert!(a.job.is_some());
+    feed(&mut a, "<esc>");
+    assert!(a.job.is_none());
+    assert!(!is_error(&a));
+}
+
+#[test]
+fn without_an_agent_space_c_says_how_to_set_one_up() {
+    let mut a = diff(true);
+    feed(&mut a, "<space>c");
+    assert!(is_error(&a));
+    assert!(a.message.as_ref().unwrap().0.contains("merge-resolver.agent"));
+    assert_eq!(a.mode, Mode::Normal);
+}

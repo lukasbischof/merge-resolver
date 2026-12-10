@@ -453,3 +453,51 @@ fn a_file_without_language_leaves_nothing_to_color() {
     render(&mut app);
     assert!(!app.highlighting);
 }
+
+// ----- comparing two files --------------------------------------------
+
+fn diff() -> App {
+    App::new_diff(
+        lines(&["a", "b", "c", "d"]),
+        lines(&["a", "B", "c", "d", "e"]),
+        "file.txt",
+        "file.txt".into(),
+        true,
+    )
+}
+
+#[test]
+fn a_diff_shows_the_old_and_the_new_file_side_by_side() {
+    let (buf, _) = render(&mut diff());
+    assert_eq!(row(&buf, 0).matches('│').count(), 1);
+    assert!(pane(&buf, 0, 0).contains("Old  file.txt"));
+    assert!(pane(&buf, 1, 0).contains("New  file.txt"));
+    assert!(pane(&buf, 0, 2).contains("2 b"));
+    assert!(pane(&buf, 1, 2).contains("2 B"));
+    assert!(pane(&buf, 0, 5).contains("╱╱╱"));
+    assert!(pane(&buf, 1, 5).contains("5 e"));
+}
+
+#[test]
+fn a_difference_offers_its_old_lines_with_an_arrow() {
+    let mut a = diff();
+    let (buf, _) = render(&mut a);
+    assert!(pane(&buf, 0, 2).starts_with('»'));
+    keys(&mut a, "L");
+    // Taken, the lines are the same on both sides and no difference.
+    let (buf, _) = render(&mut a);
+    assert!(pane(&buf, 0, 2).starts_with(' '), "{:?}", pane(&buf, 0, 2));
+    assert!(pane(&buf, 1, 2).contains("2 b"));
+    assert_eq!(bg(&buf, 1, 2), Color::Reset);
+}
+
+#[test]
+fn differences_are_colored_by_what_they_do() {
+    let (buf, _) = render(&mut diff());
+    let at = |x: u16, y: u16| buf[(x, y)].bg;
+    let changed: Color = CHANGED.bg[1].into();
+    let added: Color = ADDED.bg[0].into();
+    assert_eq!(at(10, 2), changed);
+    assert_eq!(at(40, 2), changed);
+    assert_eq!(at(40, 5), added);
+}

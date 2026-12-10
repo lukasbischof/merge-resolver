@@ -28,7 +28,13 @@ pub struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     pub fn build(doc: &Doc) -> Layout {
+        Layout::build_for(doc, [true; 3])
+    }
+
+    /// Like `build`, but only the `shown` panes decide how tall a row is.
+    pub fn build_for(doc: &Doc, shown: [bool; 3]) -> Layout {
         let lens = [doc.left.len(), doc.lines.len(), doc.right.len()];
         let mut l = Layout {
             segs: Vec::new(),
@@ -40,16 +46,20 @@ impl Layout {
                 let s = c.range(p).start.clamp(pos[p], lens[p]);
                 s..c.range(p).end.clamp(s, lens[p])
             });
-            l.push(None, std::array::from_fn(|p| pos[p]..r[p].start));
+            l.push(None, std::array::from_fn(|p| pos[p]..r[p].start), shown);
             pos = std::array::from_fn(|p| r[p].end);
-            l.push(Some(i), r);
+            l.push(Some(i), r, shown);
         }
-        l.push(None, std::array::from_fn(|p| pos[p]..lens[p]));
+        l.push(None, std::array::from_fn(|p| pos[p]..lens[p]), shown);
         l
     }
 
-    fn push(&mut self, chunk: Option<usize>, r: [Range<usize>; 3]) {
-        let rows = r.iter().map(|r| r.len()).max().unwrap_or(0);
+    fn push(&mut self, chunk: Option<usize>, r: [Range<usize>; 3], shown: [bool; 3]) {
+        let rows = (0..3)
+            .filter(|&p| shown[p])
+            .map(|p| r[p].len())
+            .max()
+            .unwrap_or(0);
         if rows > 0 || chunk.is_some() {
             self.segs.push(Seg {
                 chunk,
@@ -207,5 +217,15 @@ mod tests {
         assert_eq!(l.row_ref(LEFT, 1), RowRef::Filler);
         assert_eq!(l.row_of(LEFT, 1), 2);
         assert_eq!(l.chunk_rows(0), (2, 2));
+    }
+
+    #[test]
+    fn a_hidden_pane_does_not_make_rows_taller() {
+        let d = Doc::new(words("a b c"), words("a c"), words("a X Y Z c"), false);
+        assert_eq!(Layout::build(&d).rows, 5);
+        let l = Layout::build_for(&d, [true, true, false]);
+        assert_eq!(l.rows, 3);
+        assert_eq!(l.row_ref(LEFT, 1), RowRef::Filler);
+        assert_eq!(l.row_ref(OUT, 1), RowRef::Line(1));
     }
 }
